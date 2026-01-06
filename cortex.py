@@ -1,31 +1,64 @@
 import json
 import os
-from snowflake.snowpark import Session
 from typing import Any, Literal, Type
 
-from snowflake.core import Root
-from snowflake.core.cortex.lite_agent_service import AgentRunRequest
+try:
+    from snowflake.snowpark import Session
+    from snowflake.core import Root
+    from snowflake.core.cortex.lite_agent_service import AgentRunRequest
+    SNOWFLAKE_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency for tests
+    Session = Any  # type: ignore
+    Root = Any  # type: ignore
+    AgentRunRequest = Any  # type: ignore
+    SNOWFLAKE_AVAILABLE = False
+
+try:
+    from telemetry import instrument, SpanAttributes  # type: ignore
+except Exception:  # pragma: no cover - fallback no-op instrumentation
+    def instrument(*args, **kwargs):  # type: ignore
+        def deco(fn):
+            return fn
+        return deco
+
+    class SpanAttributes:  # type: ignore
+        class SpanType:
+            RETRIEVAL = "RETRIEVAL"
+
+        class RETRIEVAL:
+            QUERY_TEXT = "query_text"
+            RETRIEVED_CONTEXTS = "retrieved_contexts"
+
 from pydantic import BaseModel, PrivateAttr
-from langchain_openai import ChatOpenAI
-from langchain.schema import HumanMessage
+
+try:
+    from langchain_openai import ChatOpenAI
+    LANGCHAIN_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency for tests
+    ChatOpenAI = None  # type: ignore
+    LANGCHAIN_AVAILABLE = False
+
 from langgraph.types import Command
 from langgraph.prebuilt import create_react_agent
-from prompts import State, agent_system_prompt
+from prompts import State, HumanMessage, agent_system_prompt
 
-# Create a Snowflake session
-snowflake_connection_parameters = {
-    "account": os.getenv("SNOWFLAKE_ACCOUNT"),
-    "user": os.getenv("SNOWFLAKE_USER"),
-    "password": os.getenv("SNOWFLAKE_PAT"),
-    "database": os.getenv("SNOWFLAKE_DATABASE"),
-    "schema": os.getenv("SNOWFLAKE_SCHEMA"),
-    "role": os.getenv("SNOWFLAKE_ROLE"),
-    "warehouse": os.getenv("SNOWFLAKE_WAREHOUSE"),
-}
+# Create a Snowflake session if available; otherwise leave None for tests.
+if SNOWFLAKE_AVAILABLE:
+    snowflake_connection_parameters = {
+        "account": os.getenv("SNOWFLAKE_ACCOUNT"),
+        "user": os.getenv("SNOWFLAKE_USER"),
+        "password": os.getenv("SNOWFLAKE_PAT"),
+        "database": os.getenv("SNOWFLAKE_DATABASE"),
+        "schema": os.getenv("SNOWFLAKE_SCHEMA"),
+        "role": os.getenv("SNOWFLAKE_ROLE"),
+        "warehouse": os.getenv("SNOWFLAKE_WAREHOUSE"),
+    }
 
-snowpark_session = Session.builder.configs(
-    snowflake_connection_parameters
-).create()
+    snowpark_session = Session.builder.configs(
+        snowflake_connection_parameters
+    ).create()
+else:  # pragma: no cover
+    snowpark_session = None
 
 
 # Set semantic model file for analyst Text2SQL
@@ -46,8 +79,8 @@ class CortexAgentTool:
 
     def __init__(self, session: Session):
         self._session = session
-        self._root = Root(session)
-        self._agent_service = self._root.cortex_agent_service
+        self._root = Root(session) if SNOWFLAKE_AVAILABLE else None
+        self._agent_service = self._root.cortex_agent_service if self._root else None
 
     def _build_request(self, query: str) -> AgentRunRequest:
         """Construct a Text2SQL-only Cortex agent request for the given user query."""
@@ -95,8 +128,8 @@ class CortexAgentTool:
         Retrieve data from Snowflake using Text2SQL.
         """
         req = self._build_request(query)
-        stream = self._agent_service.run(req)
-        text, sql = self._consume_stream(stream)
+        stream = self._agent_service.run(req) if self._agent_service else None
+        text, sql = self._consume_stream(stream) if stream else ("", "")
 
         results_str = ""
         if sql:
@@ -111,15 +144,17 @@ class CortexAgentTool:
 
         return text, sql, results_str
 
-cortex_agent_tool = CortexAgentTool(session=snowpark_session)
+cortex_agent_tool = CortexAgentTool(session=snowpark_session) if SNOWFLAKE_AVAILABLE else None
 
-llm = ChatOpenAI(model="gpt-4o")
-
-cortex_agent = create_react_agent(llm, tools=[cortex_agent_tool.run], prompt=agent_system_prompt(f"""
-        You are the Researcher. You can answer questions 
-        using issuer data.
-        Do not take any further action.
-    """))
+if SNOWFLAKE_AVAILABLE and LANGCHAIN_AVAILABLE:
+    llm = ChatOpenAI(model="gpt-4o")
+    cortex_agent = create_react_agent(llm, tools=[cortex_agent_tool.run], prompt=agent_system_prompt(f"""
+            You are the Researcher. You can answer questions 
+            using issuer data.
+            Do not take any further action.
+        """))
+else:  # pragma: no cover
+    cortex_agent = None
 
 @instrument(
     span_type=SpanAttributes.SpanType.RETRIEVAL,
@@ -135,6 +170,8 @@ def cortex_agents_research_node(
 ) -> Command[Literal["executor"]]:
     query = state.get("agent_query", state.get("user_query", ""))
     # Call the tool with the string query
+    if cortex_agent is None:  # pragma: no cover - should be monkeypatched in tests
+        raise RuntimeError("cortex_agent is not configured (Snowflake unavailable).")
     agent_response = cortex_agent.invoke({"messages":query})
     # Compose a message content string with all results new HumanMessage with the result
     new_message = HumanMessage(content=agent_response['messages'][-1].content, name="cortex_researcher")

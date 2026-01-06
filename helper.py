@@ -3,7 +3,7 @@ import os
 from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional
 
-# from langgraph.graph import MessagesState
+from langgraph.graph import END
 from langgraph.types import Command
 from openai import OpenAI
 
@@ -190,7 +190,7 @@ def synthesizer_node(state: State) -> Command[Literal[END]]:
             f"Context:\n\n" + "\n\n---\n\n".join(relevant_msgs)
         ))
     ]
-    llm_reply = llm.invoke(summary_prompt)
+    llm_reply = reasoning_llm.invoke(summary_prompt)
 
     reply_content = llm_reply.content
     if isinstance(reply_content, list):

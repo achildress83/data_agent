@@ -1,4 +1,7 @@
-from langchain.schema import HumanMessage
+try:
+    from langchain.schema import HumanMessage
+except ImportError:
+    from langchain_core.messages import HumanMessage
 from workflow import build_graph
 
 query = "What are our top 3 customer deals? Chart the deal value for each."

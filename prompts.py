@@ -1,13 +1,11 @@
 import json
 from typing import Any, Dict, List, Optional, Type
 
+try:
+    from langchain.schema import HumanMessage
+except ImportError:
+    from langchain_core.messages import HumanMessage
 from langgraph.graph import MessagesState
-from pydantic import BaseModel, ConfigDict
-
-class HumanMessage(BaseModel):
-    content: str
-
-    model_config = ConfigDict(extra="allow")
 
 MAX_REPLANS = 2
 
@@ -23,6 +21,7 @@ class State(MessagesState):
     # Replan attempts tracked per step number
     replan_attempts: Optional[Dict[int, int]]
     agent_query: Optional[str]
+    final_answer: Optional[str]
 
 def get_agent_descriptions() -> Dict[str, Dict[str, Any]]:
     """
